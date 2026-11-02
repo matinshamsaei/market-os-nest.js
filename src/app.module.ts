@@ -14,6 +14,7 @@ import { UsersModule } from './modules/users/users.module';
 import { CartModule } from './modules/cart/cart.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { EventsModule } from './modules/events/events.module';
+import { PromotionsModule } from './modules/promotions/promotions.module';
 
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -30,6 +31,7 @@ import { AppService } from './app.service';
     CartModule,
     AuthModule,
     EventsModule,
+    PromotionsModule,
 
     PrismaModule,
     ScheduleModule.forRoot(),

@@ -1,0 +1,232 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import {
+  CouponScope,
+  CouponStatus,
+  Prisma,
+  PromotionDiscountType,
+  PromotionStatus,
+  UserRole,
+} from '@prisma/client';
+
+import type { TokenPayload } from '@/shared/types';
+
+import { PromotionsRepository } from '../promotions.repository';
+import { PromotionsService } from '../promotions.service';
+
+describe('PromotionsService', () => {
+  let service: PromotionsService;
+
+  const repository = {
+    findPromotions: jest.fn(),
+    findPromotionById: jest.fn(),
+    createPromotion: jest.fn(),
+    updatePromotion: jest.fn(),
+    findCoupon: jest.fn(),
+    createCoupon: jest.fn(),
+    updateCoupon: jest.fn(),
+    findUserById: jest.fn(),
+    createAssignment: jest.fn(),
+    deleteAssignment: jest.fn(),
+  };
+
+  const admin: TokenPayload = {
+    userId: 'admin-1',
+    email: 'admin@test.com',
+    role: UserRole.ADMIN,
+  };
+  const customer: TokenPayload = {
+    userId: 'customer-1',
+    email: 'customer@test.com',
+    role: UserRole.CUSTOMER,
+  };
+
+  const startsAt = new Date('2026-01-01T00:00:00.000Z');
+  const expiresAt = new Date('2026-02-01T00:00:00.000Z');
+
+  const promotion = {
+    id: 'promo-1',
+    name: 'Spring Sale',
+    description: null,
+    discount: new Prisma.Decimal(10),
+    discountType: PromotionDiscountType.PERCENT,
+    status: PromotionStatus.ACTIVE,
+    startsAt,
+    expiresAt,
+    createdAt: startsAt,
+    updatedAt: startsAt,
+    coupons: [],
+  };
+
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [PromotionsService, { provide: PromotionsRepository, useValue: repository }],
+    }).compile();
+
+    service = module.get(PromotionsService);
+    jest.clearAllMocks();
+    jest.useFakeTimers().setSystemTime(new Date('2026-01-15T00:00:00.000Z'));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('rejects a percentage discount above 100', async () => {
+    await expect(
+      service.createPromotion({
+        name: 'Too much',
+        discount: 101,
+        discountType: PromotionDiscountType.PERCENT,
+        expiresAt,
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(repository.createPromotion).not.toHaveBeenCalled();
+  });
+
+  it('rejects a promotion that ends before it starts', async () => {
+    await expect(
+      service.createPromotion({
+        name: 'Backwards',
+        discount: 5,
+        discountType: PromotionDiscountType.FIXED,
+        startsAt: expiresAt,
+        expiresAt: startsAt,
+      }),
+    ).rejects.toThrow('Promotion end must be after its start');
+  });
+
+  it('stores a valid promotion with a decimal discount', async () => {
+    repository.createPromotion.mockResolvedValue(promotion);
+
+    const response = await service.createPromotion({
+      name: 'Spring Sale',
+      discount: 10,
+      discountType: PromotionDiscountType.PERCENT,
+      startsAt,
+      expiresAt,
+    });
+
+    expect(repository.createPromotion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Spring Sale',
+        discountType: PromotionDiscountType.PERCENT,
+        status: PromotionStatus.DRAFT,
+      }),
+    );
+    const saved = repository.createPromotion.mock.calls[0][0] as { discount: Prisma.Decimal };
+    expect(saved.discount.toNumber()).toBe(10);
+    expect(response.discount).toBe(10);
+  });
+
+  it('hides a draft promotion from a customer', async () => {
+    repository.findPromotionById.mockResolvedValue({
+      ...promotion,
+      status: PromotionStatus.DRAFT,
+    });
+
+    await expect(service.getPromotion(promotion.id, customer)).rejects.toThrow(NotFoundException);
+  });
+
+  it('shows a customer only active coupons they are allowed to use', async () => {
+    repository.findPromotionById.mockResolvedValue({
+      ...promotion,
+      coupons: [
+        coupon('GLOBAL10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+        coupon('SECRET', CouponScope.USER_SPECIFIC, CouponStatus.ACTIVE, ['customer-1']),
+        coupon('OTHER', CouponScope.USER_SPECIFIC, CouponStatus.ACTIVE, ['customer-2']),
+        coupon('OFF', CouponScope.GLOBAL, CouponStatus.INACTIVE),
+      ],
+    });
+
+    const response = await service.getPromotion(promotion.id, customer);
+
+    expect(response.coupons.map((item) => item.code)).toEqual(['GLOBAL10', 'SECRET']);
+    expect(response.coupons[0]?.assignedUserIds).toBeUndefined();
+  });
+
+  it('rejects a usage limit below the current usage count', async () => {
+    repository.findPromotionById.mockResolvedValue(promotion);
+    repository.findCoupon.mockResolvedValue(
+      coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+    );
+
+    await expect(service.updateCoupon(promotion.id, 'SPRING10', { usageLimit: 1 })).rejects.toThrow(
+      'Usage limit cannot be lower than the current usage count',
+    );
+  });
+
+  it('rejects assigning a global coupon', async () => {
+    repository.findPromotionById.mockResolvedValue(promotion);
+    repository.findCoupon.mockResolvedValue(
+      coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+    );
+
+    await expect(
+      service.assignCoupon(promotion.id, 'SPRING10', { userId: customer.userId }),
+    ).rejects.toThrow('Only user-specific coupons can be assigned');
+  });
+
+  it('rejects a duplicate coupon code', async () => {
+    repository.findPromotionById.mockResolvedValue(promotion);
+    repository.createCoupon.mockResolvedValue(null);
+
+    await expect(service.createCoupon(promotion.id, { code: 'SPRING10' })).rejects.toThrow(
+      'Coupon code already exists',
+    );
+  });
+
+  it('lists only active promotions for a customer', async () => {
+    repository.findPromotions.mockResolvedValue({
+      data: [promotion],
+      meta: { page: 1, perPage: 10, total: 1, totalPages: 1 },
+    });
+
+    await service.getPromotions(customer, { page: 1, perPage: 10, status: PromotionStatus.DRAFT });
+
+    expect(repository.findPromotions).toHaveBeenCalledWith(
+      {
+        status: PromotionStatus.ACTIVE,
+        startsAt: { lte: new Date('2026-01-15T00:00:00.000Z') },
+        expiresAt: { gt: new Date('2026-01-15T00:00:00.000Z') },
+      },
+      1,
+      10,
+    );
+  });
+
+  it('lets an admin filter by status', async () => {
+    repository.findPromotions.mockResolvedValue({
+      data: [],
+      meta: { page: 1, perPage: 10, total: 0, totalPages: 0 },
+    });
+
+    await service.getPromotions(admin, { page: 1, perPage: 10, status: PromotionStatus.DRAFT });
+
+    expect(repository.findPromotions).toHaveBeenCalledWith(
+      { status: PromotionStatus.DRAFT },
+      1,
+      10,
+    );
+  });
+
+  function coupon(
+    code: string,
+    scope: CouponScope,
+    status: CouponStatus,
+    assignedUserIds: string[] = [],
+  ) {
+    return {
+      code,
+      promotionId: promotion.id,
+      scope,
+      status,
+      usageLimit: 100,
+      perUserUsageLimit: 1,
+      usageCount: 4,
+      createdAt: startsAt,
+      updatedAt: startsAt,
+      assignments: assignedUserIds.map((userId) => ({ userId })),
+    };
+  }
+});
