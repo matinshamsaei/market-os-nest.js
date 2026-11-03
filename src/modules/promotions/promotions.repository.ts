@@ -11,6 +11,15 @@ const couponInclude = {
   assignments: { select: { userId: true } },
 } satisfies Prisma.CouponInclude;
 
+const couponWithPromotionInclude = {
+  ...couponInclude,
+  promotion: true,
+} satisfies Prisma.CouponInclude;
+
+export type CouponWithPromotion = Prisma.CouponGetPayload<{
+  include: typeof couponWithPromotionInclude;
+}>;
+
 export type CouponWithAssignments = Prisma.CouponGetPayload<{ include: typeof couponInclude }>;
 
 export type PromotionWithCoupons = Promotion & { coupons: CouponWithAssignments[] };
@@ -46,6 +55,13 @@ export class PromotionsRepository {
 
   updatePromotion(id: string, data: Prisma.PromotionUpdateInput): Promise<Promotion> {
     return this.prisma.promotion.update({ where: { id }, data });
+  }
+
+  findCouponByCode(code: string): Promise<CouponWithPromotion | null> {
+    return this.prisma.coupon.findUnique({
+      where: { code },
+      include: couponWithPromotionInclude,
+    });
   }
 
   findCoupon(promotionId: string, code: string): Promise<CouponWithAssignments | null> {

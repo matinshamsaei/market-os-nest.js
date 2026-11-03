@@ -11,6 +11,7 @@ describe('PromotionsController', () => {
 
   const promotionsService = {
     getPromotions: jest.fn(),
+    previewCoupon: jest.fn(),
     getPromotion: jest.fn(),
     createPromotion: jest.fn(),
     updatePromotion: jest.fn(),

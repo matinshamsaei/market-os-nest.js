@@ -17,17 +17,24 @@ import { isObjectEmpty } from '@/shared/utils';
 
 import {
   AssignCouponDto,
+  CouponPreviewResponseDto,
   CouponResponseDto,
   CreateCouponDto,
   CreatePromotionDto,
   GetPromotionsQueryDto,
+  PreviewCouponDto,
   PromotionResponseDto,
   UpdateCouponDto,
   UpdatePromotionDto,
   UserCouponResponseDto,
 } from './dto';
+import { calculateDiscount } from './helpers/discount';
 import { activePromotionWhere, PromotionsRepository } from './promotions.repository';
-import type { CouponWithAssignments, PromotionWithCoupons } from './promotions.repository';
+import type {
+  CouponWithAssignments,
+  CouponWithPromotion,
+  PromotionWithCoupons,
+} from './promotions.repository';
 
 const PERCENT_MAX = 100;
 
@@ -185,6 +192,33 @@ export class PromotionsService {
     return this.presentCoupon(updated, true);
   }
 
+  async previewCoupon(
+    user: TokenPayload,
+    body: PreviewCouponDto,
+  ): Promise<CouponPreviewResponseDto> {
+    const coupon = await this.promotionsRepository.findCouponByCode(body.code);
+
+    if (!coupon) {
+      throw new NotFoundException('Coupon not found');
+    }
+
+    this.assertCouponCanBeApplied(coupon, user.userId, new Date());
+
+    const breakdown = calculateDiscount(
+      body.subtotal,
+      coupon.promotion.discountType,
+      this.toNumber(coupon.promotion.discount),
+    );
+
+    return {
+      code: coupon.code,
+      promotionId: coupon.promotionId,
+      promotionName: coupon.promotion.name,
+      discountType: coupon.promotion.discountType,
+      ...breakdown,
+    };
+  }
+
   async assignCoupon(
     promotionId: string,
     code: string,
@@ -239,6 +273,36 @@ export class PromotionsService {
     }
 
     return coupon;
+  }
+
+  private assertCouponCanBeApplied(coupon: CouponWithPromotion, userId: string, now: Date): void {
+    if (coupon.status !== CouponStatus.ACTIVE) {
+      throw new BadRequestException('Coupon is not active');
+    }
+
+    const promotion = coupon.promotion;
+    const promotionIsLive =
+      promotion.status === PromotionStatus.ACTIVE &&
+      promotion.startsAt <= now &&
+      promotion.expiresAt > now;
+
+    if (!promotionIsLive) {
+      throw new BadRequestException('Promotion is not active');
+    }
+
+    if (
+      coupon.scope === CouponScope.USER_SPECIFIC &&
+      !coupon.assignments.some((assignment) => assignment.userId === userId)
+    ) {
+      throw new NotFoundException('Coupon not found');
+    }
+
+    const usageLimit = this.readLimit(coupon.usageLimit);
+    const usageCount = this.readCount(coupon.usageCount);
+
+    if (usageLimit !== null && usageCount >= usageLimit) {
+      throw new BadRequestException('Coupon usage limit has been reached');
+    }
   }
 
   private assertCustomerCanView(promotion: Promotion, user: TokenPayload): void {

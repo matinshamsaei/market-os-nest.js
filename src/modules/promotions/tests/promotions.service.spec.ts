@@ -22,6 +22,7 @@ describe('PromotionsService', () => {
     findPromotionById: jest.fn(),
     createPromotion: jest.fn(),
     updatePromotion: jest.fn(),
+    findCouponByCode: jest.fn(),
     findCoupon: jest.fn(),
     createCoupon: jest.fn(),
     updateCoupon: jest.fn(),
@@ -193,6 +194,59 @@ describe('PromotionsService', () => {
       1,
       10,
     );
+  });
+
+  it('previews a percentage discount for an active global coupon', async () => {
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      promotion,
+    });
+
+    await expect(
+      service.previewCoupon(customer, { code: 'SPRING10', subtotal: 199.99 }),
+    ).resolves.toEqual({
+      code: 'SPRING10',
+      promotionId: promotion.id,
+      promotionName: promotion.name,
+      discountType: PromotionDiscountType.PERCENT,
+      subtotal: 199.99,
+      discount: 20,
+      total: 179.99,
+    });
+  });
+
+  it('hides a user-specific coupon that is not assigned to the caller', async () => {
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('VIP10', CouponScope.USER_SPECIFIC, CouponStatus.ACTIVE, ['someone-else']),
+      promotion,
+    });
+
+    await expect(service.previewCoupon(customer, { code: 'VIP10', subtotal: 50 })).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('rejects a coupon whose usage limit is exhausted', async () => {
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      usageLimit: 4,
+      promotion,
+    });
+
+    await expect(
+      service.previewCoupon(customer, { code: 'SPRING10', subtotal: 50 }),
+    ).rejects.toThrow('Coupon usage limit has been reached');
+  });
+
+  it('rejects a coupon outside the promotion window', async () => {
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      promotion: { ...promotion, expiresAt: new Date('2026-01-10T00:00:00.000Z') },
+    });
+
+    await expect(
+      service.previewCoupon(customer, { code: 'SPRING10', subtotal: 50 }),
+    ).rejects.toThrow('Promotion is not active');
   });
 
   it('lets an admin filter by status', async () => {

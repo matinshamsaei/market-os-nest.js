@@ -1,10 +1,11 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
-import { CouponScope, CouponStatus } from '@prisma/client';
+import { CouponScope, CouponStatus, PromotionDiscountType } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
   IsEnum,
   IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -93,6 +94,43 @@ export class CouponResponseDto {
 
   @ApiPropertyOptional({ type: [String] })
   assignedUserIds?: string[];
+}
+
+export class PreviewCouponDto {
+  @ApiProperty({ example: 'SPRING10' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsString()
+  @Matches(/^[A-Z0-9][A-Z0-9_-]{2,31}$/)
+  code: string;
+
+  @ApiProperty({ example: 199.99 })
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  subtotal: number;
+}
+
+export class CouponPreviewResponseDto {
+  @ApiProperty({ example: 'SPRING10' })
+  code: string;
+
+  @ApiProperty({ example: '550e8400-e29b-41d4-a716-446655440000' })
+  promotionId: string;
+
+  @ApiProperty({ example: 'Spring Sale' })
+  promotionName: string;
+
+  @ApiProperty({ enum: PromotionDiscountType, example: PromotionDiscountType.PERCENT })
+  discountType: PromotionDiscountType;
+
+  @ApiProperty({ example: 199.99 })
+  subtotal: number;
+
+  @ApiProperty({ example: 20 })
+  discount: number;
+
+  @ApiProperty({ example: 179.99 })
+  total: number;
 }
 
 export class UserCouponResponseDto {

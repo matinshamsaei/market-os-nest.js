@@ -31,11 +31,13 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 
 import {
   AssignCouponDto,
+  CouponPreviewResponseDto,
   CouponResponseDto,
   CreateCouponDto,
   CreatePromotionDto,
   GetPromotionsQueryDto,
   PaginatedPromotionsResponseDto,
+  PreviewCouponDto,
   PromotionResponseDto,
   UpdateCouponDto,
   UpdatePromotionDto,
@@ -56,6 +58,13 @@ export class PromotionsController {
   @ApiOkResponse({ type: PaginatedPromotionsResponseDto })
   getPromotions(@CurrentUser() user: TokenPayload, @Query() query: GetPromotionsQueryDto) {
     return this.promotionsService.getPromotions(user, query);
+  }
+
+  @Post('preview')
+  @ApiOperation({ summary: 'Preview the discount a coupon applies to an amount' })
+  @ApiCreatedResponse({ type: CouponPreviewResponseDto })
+  previewCoupon(@CurrentUser() user: TokenPayload, @Body() body: PreviewCouponDto) {
+    return this.promotionsService.previewCoupon(user, body);
   }
 
   @Post()
