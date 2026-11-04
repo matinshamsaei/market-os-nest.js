@@ -196,16 +196,33 @@ export class PromotionsService {
     user: TokenPayload,
     body: PreviewCouponDto,
   ): Promise<CouponPreviewResponseDto> {
-    const coupon = await this.promotionsRepository.findCouponByCode(body.code);
+    const quote = await this.quoteCoupon(user.userId, body.code, body.subtotal);
+
+    return quote;
+  }
+
+  async quoteCoupon(
+    userId: string,
+    couponCode: string,
+    subtotal: number,
+    db?: Prisma.TransactionClient,
+  ): Promise<CouponPreviewResponseDto> {
+    const code = couponCode.trim().toUpperCase();
+    const coupon = await this.promotionsRepository.findCouponByCode(code, db);
 
     if (!coupon) {
       throw new NotFoundException('Coupon not found');
     }
 
-    this.assertCouponCanBeApplied(coupon, user.userId, new Date());
+    const redeemedByUser = await this.promotionsRepository.countUserRedemptions(
+      coupon.code,
+      userId,
+      db,
+    );
+    this.assertCouponCanBeApplied(coupon, userId, new Date(), redeemedByUser);
 
     const breakdown = calculateDiscount(
-      body.subtotal,
+      subtotal,
       coupon.promotion.discountType,
       this.toNumber(coupon.promotion.discount),
     );
@@ -217,6 +234,33 @@ export class PromotionsService {
       discountType: coupon.promotion.discountType,
       ...breakdown,
     };
+  }
+
+  async recordRedemption(
+    db: Prisma.TransactionClient,
+    input: { code: string; userId: string; orderId: string; subtotal: number },
+  ): Promise<CouponPreviewResponseDto> {
+    const quote = await this.quoteCoupon(input.userId, input.code, input.subtotal, db);
+
+    await this.promotionsRepository.createRedemption(db, {
+      couponCode: quote.code,
+      userId: input.userId,
+      orderId: input.orderId,
+    });
+    await this.promotionsRepository.incrementUsage(db, quote.code);
+
+    return quote;
+  }
+
+  async releaseRedemption(db: Prisma.TransactionClient, orderId: string): Promise<void> {
+    const redemption = await this.promotionsRepository.findRedemptionByOrderId(orderId, db);
+
+    if (!redemption) {
+      return;
+    }
+
+    await this.promotionsRepository.deleteRedemption(db, redemption.id);
+    await this.promotionsRepository.decrementUsage(db, redemption.couponCode);
   }
 
   async assignCoupon(
@@ -275,7 +319,12 @@ export class PromotionsService {
     return coupon;
   }
 
-  private assertCouponCanBeApplied(coupon: CouponWithPromotion, userId: string, now: Date): void {
+  private assertCouponCanBeApplied(
+    coupon: CouponWithPromotion,
+    userId: string,
+    now: Date,
+    redeemedByUser: number,
+  ): void {
     if (coupon.status !== CouponStatus.ACTIVE) {
       throw new BadRequestException('Coupon is not active');
     }
@@ -302,6 +351,14 @@ export class PromotionsService {
 
     if (usageLimit !== null && usageCount >= usageLimit) {
       throw new BadRequestException('Coupon usage limit has been reached');
+    }
+
+    const perUserUsageLimit = this.readLimit(coupon.perUserUsageLimit);
+
+    if (perUserUsageLimit !== null && redeemedByUser >= perUserUsageLimit) {
+      throw new BadRequestException(
+        'You have already used this coupon the maximum number of times',
+      );
     }
   }
 

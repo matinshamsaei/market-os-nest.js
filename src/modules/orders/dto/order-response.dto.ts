@@ -37,6 +37,12 @@ export class OrderResponseDto {
   @ApiProperty({ example: 59.98 })
   subTotal: number;
 
+  @ApiProperty({ example: 0 })
+  discountAmount: number;
+
+  @ApiPropertyOptional({ example: 'SPRING10', nullable: true })
+  couponCode?: string | null;
+
   @ApiProperty({ example: '2026-01-01T00:00:00.000Z' })
   createdAt: Date;
 

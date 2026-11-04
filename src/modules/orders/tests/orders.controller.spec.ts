@@ -60,8 +60,10 @@ describe('OrdersController', () => {
     it('delegates to ordersService.checkout', async () => {
       mockOrdersService.checkout.mockResolvedValue(order);
 
-      await expect(controller.checkout(customer, 'key-1')).resolves.toEqual(order);
-      expect(mockOrdersService.checkout).toHaveBeenCalledWith(customer, 'key-1');
+      await expect(
+        controller.checkout(customer, 'key-1', { couponCode: 'SPRING10' }),
+      ).resolves.toEqual(order);
+      expect(mockOrdersService.checkout).toHaveBeenCalledWith(customer, 'key-1', 'SPRING10');
     });
   });
 

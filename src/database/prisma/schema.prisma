@@ -27,6 +27,7 @@ model User {
   notifications           Notification[]
   notificationPreferences NotificationPreference[]
   couponAssignments       UserCoupon[]
+  couponRedemptions       CouponRedemption[]
 
   @@map("users")
 }
@@ -104,16 +105,19 @@ enum OrderStatus {
 }
 
 model Order {
-  id         String      @id @default(uuid())
-  userId     String
-  user       User        @relation(fields: [userId], references: [id])
-  status     OrderStatus @default(PENDING)
-  total      Float
-  subTotal   Float
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
-  orderItems OrderItem[]
-  payments   Payment[]
+  id               String             @id @default(uuid())
+  userId           String
+  user             User               @relation(fields: [userId], references: [id])
+  status           OrderStatus        @default(PENDING)
+  total            Float
+  subTotal         Float
+  discountAmount   Float              @default(0)
+  couponCode       String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  orderItems       OrderItem[]
+  payments         Payment[]
+  couponRedemption CouponRedemption?
 
   @@map("orders")
 }
@@ -364,6 +368,7 @@ model Coupon {
   perUserUsageLimit Int?
   usageCount        Int          @default(0)
   assignments       UserCoupon[]
+  redemptions       CouponRedemption[]
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -382,4 +387,18 @@ model UserCoupon {
   @@id([userId, couponCode])
   @@index([couponCode])
   @@map("user_coupons")
+}
+
+model CouponRedemption {
+  id         String   @id @default(uuid())
+  couponCode String
+  coupon     Coupon   @relation(fields: [couponCode], references: [code], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderId    String   @unique
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@index([couponCode, userId])
+  @@map("coupon_redemptions")
 }

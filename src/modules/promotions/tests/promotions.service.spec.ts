@@ -23,6 +23,7 @@ describe('PromotionsService', () => {
     createPromotion: jest.fn(),
     updatePromotion: jest.fn(),
     findCouponByCode: jest.fn(),
+    countUserRedemptions: jest.fn(),
     findCoupon: jest.fn(),
     createCoupon: jest.fn(),
     updateCoupon: jest.fn(),
@@ -66,6 +67,7 @@ describe('PromotionsService', () => {
 
     service = module.get(PromotionsService);
     jest.clearAllMocks();
+    repository.countUserRedemptions.mockResolvedValue(0);
     jest.useFakeTimers().setSystemTime(new Date('2026-01-15T00:00:00.000Z'));
   });
 
@@ -224,6 +226,18 @@ describe('PromotionsService', () => {
     await expect(service.previewCoupon(customer, { code: 'VIP10', subtotal: 50 })).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it('rejects a coupon the customer has already used up', async () => {
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      promotion,
+    });
+    repository.countUserRedemptions.mockResolvedValue(1);
+
+    await expect(
+      service.previewCoupon(customer, { code: 'SPRING10', subtotal: 50 }),
+    ).rejects.toThrow('You have already used this coupon the maximum number of times');
   });
 
   it('rejects a coupon whose usage limit is exhausted', async () => {

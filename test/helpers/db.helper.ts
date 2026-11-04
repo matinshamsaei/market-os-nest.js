@@ -20,6 +20,10 @@ export async function cleanupMarketplace(prisma: PrismaService): Promise<void> {
   await prisma.outboxEvent.deleteMany();
   await prisma.processedPaymentWebhook.deleteMany();
   await prisma.payment.deleteMany();
+  await prisma.couponRedemption.deleteMany();
+  await prisma.userCoupon.deleteMany();
+  await prisma.coupon.deleteMany();
+  await prisma.promotion.deleteMany();
   await prisma.orderItem.deleteMany();
   await prisma.order.deleteMany();
   await prisma.cartItem.deleteMany();

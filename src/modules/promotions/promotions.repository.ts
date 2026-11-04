@@ -57,10 +57,50 @@ export class PromotionsRepository {
     return this.prisma.promotion.update({ where: { id }, data });
   }
 
-  findCouponByCode(code: string): Promise<CouponWithPromotion | null> {
-    return this.prisma.coupon.findUnique({
+  findCouponByCode(
+    code: string,
+    db?: Prisma.TransactionClient,
+  ): Promise<CouponWithPromotion | null> {
+    return this.database(db).coupon.findUnique({
       where: { code },
       include: couponWithPromotionInclude,
+    });
+  }
+
+  countUserRedemptions(
+    couponCode: string,
+    userId: string,
+    db?: Prisma.TransactionClient,
+  ): Promise<number> {
+    return this.database(db).couponRedemption.count({ where: { couponCode, userId } });
+  }
+
+  findRedemptionByOrderId(orderId: string, db?: Prisma.TransactionClient) {
+    return this.database(db).couponRedemption.findUnique({ where: { orderId } });
+  }
+
+  createRedemption(
+    db: Prisma.TransactionClient,
+    data: { couponCode: string; userId: string; orderId: string },
+  ) {
+    return db.couponRedemption.create({ data });
+  }
+
+  deleteRedemption(db: Prisma.TransactionClient, id: string) {
+    return db.couponRedemption.delete({ where: { id } });
+  }
+
+  incrementUsage(db: Prisma.TransactionClient, code: string) {
+    return db.coupon.update({
+      where: { code },
+      data: { usageCount: { increment: 1 } },
+    });
+  }
+
+  decrementUsage(db: Prisma.TransactionClient, code: string) {
+    return db.coupon.update({
+      where: { code },
+      data: { usageCount: { decrement: 1 } },
     });
   }
 
@@ -128,6 +168,10 @@ export class PromotionsRepository {
 
       throw error;
     }
+  }
+
+  private database(db?: Prisma.TransactionClient): Prisma.TransactionClient | PrismaService {
+    return db ?? this.prisma;
   }
 
   private isUniqueViolation(error: unknown): boolean {

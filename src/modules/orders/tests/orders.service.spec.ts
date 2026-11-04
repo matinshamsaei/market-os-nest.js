@@ -9,6 +9,7 @@ import { OutboxService } from '../../events/outbox.service';
 import { EventTypes } from '../../events/event-types';
 import { CartService } from '../../cart/cart.service';
 import { InventoryService } from '../../inventory/inventory.service';
+import { PromotionsService } from '../../promotions/promotions.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { OrderStateMachine } from '../helpers';
 import { OrdersRepository } from '../orders.repository';
@@ -53,6 +54,12 @@ describe('OrdersService', () => {
   const mockWalletService = {
     pay: jest.fn(),
     refund: jest.fn(),
+  };
+
+  const mockPromotionsService = {
+    quoteCoupon: jest.fn(),
+    recordRedemption: jest.fn(),
+    releaseRedemption: jest.fn(),
   };
 
   const mockPrismaService = {
@@ -110,6 +117,7 @@ describe('OrdersService', () => {
         { provide: InventoryService, useValue: mockInventoryService },
         { provide: CartService, useValue: mockCartService },
         { provide: WalletService, useValue: mockWalletService },
+        { provide: PromotionsService, useValue: mockPromotionsService },
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: OrderStateMachine, useValue: mockStateMachine },
         { provide: OutboxService, useValue: mockOutboxService },
@@ -152,6 +160,50 @@ describe('OrdersService', () => {
       );
       expect(mockCartService.clearCart).toHaveBeenCalledWith(customer, mockTransaction);
       expect(order).toEqual(paidOrder);
+      expect(mockPromotionsService.quoteCoupon).not.toHaveBeenCalled();
+    });
+
+    it('charges the discounted total and records the coupon redemption', async () => {
+      mockCartService.getCart.mockResolvedValue(cart);
+      mockInventoryService.decrementProductStock.mockResolvedValue(undefined);
+      mockPromotionsService.quoteCoupon.mockResolvedValue({
+        code: 'SPRING10',
+        promotionId: 'promo-1',
+        promotionName: 'Spring Sale',
+        discountType: 'PERCENT',
+        subtotal: 200,
+        discount: 20,
+        total: 180,
+      });
+      mockWalletService.pay.mockResolvedValue({ id: 'payment-1' });
+      mockOrdersRepository.createOrder.mockResolvedValue({ ...paidOrder, total: 180 });
+      mockPromotionsService.recordRedemption.mockResolvedValue(undefined);
+      mockCartService.clearCart.mockResolvedValue({ items: [], subtotal: 0, totalItems: 0 });
+
+      await service.checkout(customer, undefined, 'spring10');
+
+      expect(mockPromotionsService.quoteCoupon).toHaveBeenCalledWith(
+        customer.userId,
+        'spring10',
+        200,
+        mockTransaction,
+      );
+      expect(mockWalletService.pay).toHaveBeenCalledWith(customer.userId, 180, mockTransaction);
+      expect(mockOrdersRepository.createOrder).toHaveBeenCalledWith(
+        mockTransaction,
+        expect.objectContaining({
+          subTotal: 200,
+          total: 180,
+          discountAmount: 20,
+          couponCode: 'SPRING10',
+        }),
+      );
+      expect(mockPromotionsService.recordRedemption).toHaveBeenCalledWith(mockTransaction, {
+        code: 'SPRING10',
+        userId: customer.userId,
+        orderId: paidOrder.id,
+        subtotal: 200,
+      });
     });
 
     it('throws when the cart is empty', async () => {
@@ -225,6 +277,10 @@ describe('OrdersService', () => {
       const order = await service.cancelOrder(paidOrder.id, customer);
 
       expect(mockWalletService.refund).toHaveBeenCalledWith(customer.userId, 200, mockTransaction);
+      expect(mockPromotionsService.releaseRedemption).toHaveBeenCalledWith(
+        mockTransaction,
+        paidOrder.id,
+      );
       expect(mockInventoryService.restoreProductStock).toHaveBeenCalledWith(
         mockTransaction,
         'product-1',

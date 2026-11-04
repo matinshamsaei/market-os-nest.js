@@ -14,6 +14,7 @@ import { CartItemResponse } from '../cart/dto';
 import { EventTypes } from '../events/event-types';
 import { OutboxService } from '../events/outbox.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { PromotionsService } from '../promotions/promotions.service';
 import { WalletService } from '../wallet/wallet.service';
 
 import { CUSTOMER_ORDER_CANCELLABLE_STATUSES, REFUNDABLE_STATUSES } from './constants';
@@ -27,12 +28,13 @@ export class OrdersService {
     private readonly inventoryService: InventoryService,
     private readonly cartService: CartService,
     private readonly walletService: WalletService,
+    private readonly promotionsService: PromotionsService,
     private readonly prisma: PrismaService,
     private readonly stateMachine: OrderStateMachine,
     private readonly outboxService: OutboxService,
   ) {}
 
-  async checkout(user: TokenPayload, idempotencyKey?: string): Promise<Order> {
+  async checkout(user: TokenPayload, idempotencyKey?: string, couponCode?: string): Promise<Order> {
     if (idempotencyKey) {
       const cached = this.idempotencyStore.get(idempotencyKey);
       if (cached) {
@@ -49,17 +51,20 @@ export class OrdersService {
     return this.prisma.$transaction(async (tx) => {
       await this.decrementProductStock(tx, cart.items);
 
-      const pureProductsTotalPrice = cart.items.reduce(
-        (acc, item) => acc + item.price * item.quantity,
-        0,
-      );
+      const subtotal = cart.items.reduce((acc, item) => acc + item.price * item.quantity, 0);
+      const quote = couponCode
+        ? await this.promotionsService.quoteCoupon(user.userId, couponCode, subtotal, tx)
+        : null;
+      const total = quote?.total ?? subtotal;
 
-      await this.walletService.pay(user.userId, pureProductsTotalPrice, tx);
+      await this.walletService.pay(user.userId, total, tx);
 
       const order = await this.ordersRepository.createOrder(tx, {
         user: { connect: { id: user.userId } },
-        subTotal: pureProductsTotalPrice,
-        total: pureProductsTotalPrice, // TODO: add shipping price and other fees
+        subTotal: subtotal,
+        total,
+        discountAmount: quote?.discount ?? 0,
+        ...(quote ? { couponCode: quote.code } : {}),
         status: OrderStatus.PAID,
         orderItems: {
           create: cart.items.map((item) => {
@@ -72,6 +77,15 @@ export class OrdersService {
           }),
         },
       });
+
+      if (quote) {
+        await this.promotionsService.recordRedemption(tx, {
+          code: quote.code,
+          userId: user.userId,
+          orderId: order.id,
+          subtotal,
+        });
+      }
 
       await this.outboxService.enqueue(tx, {
         id: `order-paid-${order.id}`,
@@ -169,6 +183,8 @@ export class OrdersService {
         await this.walletService.refund(order.userId, order.total, tx);
       }
 
+      await this.promotionsService.releaseRedemption(tx, order.id);
+
       await Promise.all(
         order.orderItems.map((item) =>
           this.inventoryService.restoreProductStock(tx, item.productId, item.quantity),
@@ -206,6 +222,7 @@ export class OrdersService {
 
     return this.prisma.$transaction(async (tx) => {
       await this.walletService.refund(order.userId, order.total, tx);
+      await this.promotionsService.releaseRedemption(tx, order.id);
 
       await Promise.all(
         order.orderItems.map((item) =>

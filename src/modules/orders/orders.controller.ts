@@ -18,7 +18,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { RolesGuard } from '../auth/guards/roles.guard';
 
-import { OrderResponseDto, UpdateOrderStatusDto } from './dto';
+import { CheckoutDto, OrderResponseDto, UpdateOrderStatusDto } from './dto';
 import { OrdersService } from './orders.service';
 
 @ApiTags('orders')
@@ -67,9 +67,10 @@ export class OrdersController {
   @ApiCreatedResponse({ type: OrderResponseDto })
   checkout(
     @CurrentUser() user: TokenPayload,
-    @Headers('Idempotency-Key') idempotencyKey?: string,
+    @Headers('Idempotency-Key') idempotencyKey: string | undefined,
+    @Body() body: CheckoutDto,
   ): Promise<Order> {
-    return this.ordersService.checkout(user, idempotencyKey);
+    return this.ordersService.checkout(user, idempotencyKey, body.couponCode);
   }
 
   @Patch(':id/status')
