@@ -11,6 +11,7 @@ export async function checkout(
   app: INestApplication,
   token: string,
   idempotencyKey?: string,
+  couponCode?: string,
 ): Promise<OrderResponse> {
   const request = httpRequest(app).post('/orders/checkout').set(authHeader(token));
 
@@ -18,7 +19,7 @@ export async function checkout(
     request.set('Idempotency-Key', idempotencyKey);
   }
 
-  const response = await request.expect(201);
+  const response = await request.send(couponCode ? { couponCode } : {}).expect(201);
 
   return response.body as OrderResponse;
 }

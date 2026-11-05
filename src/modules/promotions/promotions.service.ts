@@ -240,14 +240,20 @@ export class PromotionsService {
     db: Prisma.TransactionClient,
     input: { code: string; userId: string; orderId: string; subtotal: number },
   ): Promise<CouponPreviewResponseDto> {
-    const quote = await this.quoteCoupon(input.userId, input.code, input.subtotal, db);
+    const code = input.code.trim().toUpperCase();
+    await this.promotionsRepository.lockCoupon(db, code);
+    const quote = await this.quoteCoupon(input.userId, code, input.subtotal, db);
+    const reserved = await this.promotionsRepository.reserveUsage(db, quote.code);
+
+    if (!reserved) {
+      throw new BadRequestException('Coupon usage limit has been reached');
+    }
 
     await this.promotionsRepository.createRedemption(db, {
       couponCode: quote.code,
       userId: input.userId,
       orderId: input.orderId,
     });
-    await this.promotionsRepository.incrementUsage(db, quote.code);
 
     return quote;
   }
@@ -259,8 +265,9 @@ export class PromotionsService {
       return;
     }
 
+    await this.promotionsRepository.lockCoupon(db, redemption.couponCode);
     await this.promotionsRepository.deleteRedemption(db, redemption.id);
-    await this.promotionsRepository.decrementUsage(db, redemption.couponCode);
+    await this.promotionsRepository.releaseUsage(db, redemption.couponCode);
   }
 
   async assignCoupon(

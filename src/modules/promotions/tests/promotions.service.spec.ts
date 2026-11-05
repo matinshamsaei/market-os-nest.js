@@ -24,6 +24,9 @@ describe('PromotionsService', () => {
     updatePromotion: jest.fn(),
     findCouponByCode: jest.fn(),
     countUserRedemptions: jest.fn(),
+    lockCoupon: jest.fn(),
+    reserveUsage: jest.fn(),
+    createRedemption: jest.fn(),
     findCoupon: jest.fn(),
     createCoupon: jest.fn(),
     updateCoupon: jest.fn(),
@@ -226,6 +229,28 @@ describe('PromotionsService', () => {
     await expect(service.previewCoupon(customer, { code: 'VIP10', subtotal: 50 })).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it('does not record a redemption when the usage reservation loses', async () => {
+    const db = {} as Prisma.TransactionClient;
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      usageLimit: 1,
+      usageCount: 0,
+      promotion,
+    });
+    repository.reserveUsage.mockResolvedValue(false);
+
+    await expect(
+      service.recordRedemption(db, {
+        code: 'spring10',
+        userId: customer.userId,
+        orderId: 'order-1',
+        subtotal: 50,
+      }),
+    ).rejects.toThrow('Coupon usage limit has been reached');
+    expect(repository.lockCoupon).toHaveBeenCalledWith(db, 'SPRING10');
+    expect(repository.createRedemption).not.toHaveBeenCalled();
   });
 
   it('rejects a coupon the customer has already used up', async () => {

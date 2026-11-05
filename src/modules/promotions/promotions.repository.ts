@@ -79,6 +79,38 @@ export class PromotionsRepository {
     return this.database(db).couponRedemption.findUnique({ where: { orderId } });
   }
 
+  lockCoupon(db: Prisma.TransactionClient, code: string): Promise<unknown> {
+    return db.$queryRaw`
+      SELECT code
+      FROM coupons
+      WHERE code = ${code}
+      FOR UPDATE
+    `;
+  }
+
+  async reserveUsage(db: Prisma.TransactionClient, code: string): Promise<boolean> {
+    const rows = await db.$queryRaw<Array<{ code: string }>>`
+      UPDATE coupons
+      SET "usageCount" = "usageCount" + 1,
+          "updatedAt" = NOW()
+      WHERE code = ${code}
+        AND ("usageLimit" IS NULL OR "usageCount" < "usageLimit")
+      RETURNING code
+    `;
+
+    return rows.length > 0;
+  }
+
+  releaseUsage(db: Prisma.TransactionClient, code: string): Promise<unknown> {
+    return db.$queryRaw`
+      UPDATE coupons
+      SET "usageCount" = "usageCount" - 1,
+          "updatedAt" = NOW()
+      WHERE code = ${code}
+        AND "usageCount" > 0
+    `;
+  }
+
   createRedemption(
     db: Prisma.TransactionClient,
     data: { couponCode: string; userId: string; orderId: string },
@@ -88,20 +120,6 @@ export class PromotionsRepository {
 
   deleteRedemption(db: Prisma.TransactionClient, id: string) {
     return db.couponRedemption.delete({ where: { id } });
-  }
-
-  incrementUsage(db: Prisma.TransactionClient, code: string) {
-    return db.coupon.update({
-      where: { code },
-      data: { usageCount: { increment: 1 } },
-    });
-  }
-
-  decrementUsage(db: Prisma.TransactionClient, code: string) {
-    return db.coupon.update({
-      where: { code },
-      data: { usageCount: { decrement: 1 } },
-    });
   }
 
   findCoupon(promotionId: string, code: string): Promise<CouponWithAssignments | null> {
