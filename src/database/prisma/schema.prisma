@@ -105,19 +105,23 @@ enum OrderStatus {
 }
 
 model Order {
-  id               String             @id @default(uuid())
-  userId           String
-  user             User               @relation(fields: [userId], references: [id])
-  status           OrderStatus        @default(PENDING)
-  total            Float
-  subTotal         Float
-  discountAmount   Float              @default(0)
-  couponCode       String?
-  createdAt        DateTime           @default(now())
-  updatedAt        DateTime           @updatedAt
-  orderItems       OrderItem[]
-  payments         Payment[]
-  couponRedemption CouponRedemption?
+  id                    String                 @id @default(uuid())
+  userId                String
+  user                  User                   @relation(fields: [userId], references: [id])
+  status                OrderStatus            @default(PENDING)
+  total                 Float
+  subTotal              Float
+  discountAmount        Float                  @default(0)
+  couponCode            String?
+  promotionId           String?
+  promotionNameSnapshot String?
+  discountType          PromotionDiscountType?
+  discountValue         Float?
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  orderItems            OrderItem[]
+  payments              Payment[]
+  couponRedemption      CouponRedemption?
 
   @@map("orders")
 }
@@ -359,18 +363,18 @@ enum CouponStatus {
 }
 
 model Coupon {
-  code              String       @id
+  code              String             @id
   promotionId       String
-  promotion         Promotion    @relation(fields: [promotionId], references: [id], onDelete: Cascade)
-  scope             CouponScope  @default(GLOBAL)
-  status            CouponStatus @default(INACTIVE)
+  promotion         Promotion          @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  scope             CouponScope        @default(GLOBAL)
+  status            CouponStatus       @default(INACTIVE)
   usageLimit        Int?
   perUserUsageLimit Int?
-  usageCount        Int          @default(0)
+  usageCount        Int                @default(0)
   assignments       UserCoupon[]
   redemptions       CouponRedemption[]
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
   @@index([promotionId])
   @@index([status])
@@ -390,14 +394,20 @@ model UserCoupon {
 }
 
 model CouponRedemption {
-  id         String   @id @default(uuid())
-  couponCode String
-  coupon     Coupon   @relation(fields: [couponCode], references: [code], onDelete: Cascade)
-  userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  orderId    String   @unique
-  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  createdAt  DateTime @default(now())
+  id                    String                 @id @default(uuid())
+  couponCode            String
+  coupon                Coupon                 @relation(fields: [couponCode], references: [code], onDelete: Cascade)
+  userId                String
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderId               String                 @unique
+  order                 Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  promotionId           String?
+  promotionNameSnapshot String?
+  discountType          PromotionDiscountType?
+  discountValue         Float?
+  discountAmount        Float?
+  chargedAmount         Float?
+  createdAt             DateTime               @default(now())
 
   @@index([couponCode, userId])
   @@map("coupon_redemptions")
