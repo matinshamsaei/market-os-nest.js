@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { OrderStatus, UserRole } from '@prisma/client';
+import { OrderStatus, PromotionDiscountType, UserRole } from '@prisma/client';
 
 import { PrismaService } from '@/database/prisma/prisma.service';
 import type { TokenPayload } from '@/shared/types';
@@ -170,7 +170,8 @@ describe('OrdersService', () => {
         code: 'SPRING10',
         promotionId: 'promo-1',
         promotionName: 'Spring Sale',
-        discountType: 'PERCENT',
+        discountType: PromotionDiscountType.PERCENT,
+        discountValue: 10,
         subtotal: 200,
         discount: 20,
         total: 180,
@@ -196,13 +197,21 @@ describe('OrdersService', () => {
           total: 180,
           discountAmount: 20,
           couponCode: 'SPRING10',
+          promotionId: 'promo-1',
+          promotionNameSnapshot: 'Spring Sale',
+          discountType: PromotionDiscountType.PERCENT,
+          discountValue: 10,
         }),
       );
       expect(mockPromotionsService.recordRedemption).toHaveBeenCalledWith(mockTransaction, {
-        code: 'SPRING10',
         userId: customer.userId,
         orderId: paidOrder.id,
-        subtotal: 200,
+        quote: expect.objectContaining({
+          code: 'SPRING10',
+          discount: 20,
+          discountValue: 10,
+          total: 180,
+        }),
       });
     });
 
@@ -258,6 +267,52 @@ describe('OrdersService', () => {
           aggregateId: paidOrder.id,
         }),
       );
+    });
+
+    it('refunds the snapshotted amount paid, not the pre-discount subtotal', async () => {
+      const discounted = {
+        ...paidOrder,
+        subTotal: 200,
+        discountAmount: 20,
+        total: 180,
+        couponCode: 'SPRING10',
+        promotionId: 'promo-1',
+        discountType: PromotionDiscountType.PERCENT,
+        discountValue: 10,
+      };
+      mockOrdersRepository.findByIdWithItems.mockResolvedValue(discounted);
+      mockStateMachine.canTransition.mockReturnValue(true);
+      mockWalletService.refund.mockResolvedValue({ id: 'refund-1' });
+      mockInventoryService.restoreProductStock.mockResolvedValue(undefined);
+      mockOrdersRepository.updateStatus.mockResolvedValue({
+        ...discounted,
+        status: OrderStatus.CANCELLED,
+      });
+
+      await service.refundOrder(discounted.id, admin);
+
+      expect(mockWalletService.refund).toHaveBeenCalledWith(customer.userId, 180, mockTransaction);
+      expect(mockPromotionsService.quoteCoupon).not.toHaveBeenCalled();
+    });
+
+    it('does not credit the wallet when the discounted order was free', async () => {
+      mockOrdersRepository.findByIdWithItems.mockResolvedValue({
+        ...paidOrder,
+        subTotal: 200,
+        discountAmount: 200,
+        total: 0,
+      });
+      mockStateMachine.canTransition.mockReturnValue(true);
+      mockOrdersRepository.updateStatus.mockResolvedValue({
+        ...paidOrder,
+        total: 0,
+        status: OrderStatus.CANCELLED,
+      });
+
+      await service.refundOrder(paidOrder.id, admin);
+
+      expect(mockWalletService.refund).not.toHaveBeenCalled();
+      expect(mockPromotionsService.quoteCoupon).not.toHaveBeenCalled();
     });
 
     it('rejects non-admin users', async () => {

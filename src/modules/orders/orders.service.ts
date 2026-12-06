@@ -19,7 +19,7 @@ import { WalletService } from '../wallet/wallet.service';
 
 import { CUSTOMER_ORDER_CANCELLABLE_STATUSES, REFUNDABLE_STATUSES } from './constants';
 import { OrdersRepository } from './orders.repository';
-import { OrderStateMachine } from './helpers';
+import { OrderStateMachine, refundAmount } from './helpers';
 
 @Injectable()
 export class OrdersService {
@@ -64,7 +64,15 @@ export class OrdersService {
         subTotal: subtotal,
         total,
         discountAmount: quote?.discount ?? 0,
-        ...(quote ? { couponCode: quote.code } : {}),
+        ...(quote
+          ? {
+              couponCode: quote.code,
+              promotionId: quote.promotionId,
+              promotionNameSnapshot: quote.promotionName,
+              discountType: quote.discountType,
+              discountValue: quote.discountValue,
+            }
+          : {}),
         status: OrderStatus.PAID,
         orderItems: {
           create: cart.items.map((item) => {
@@ -80,10 +88,9 @@ export class OrdersService {
 
       if (quote) {
         await this.promotionsService.recordRedemption(tx, {
-          code: quote.code,
           userId: user.userId,
           orderId: order.id,
-          subtotal,
+          quote,
         });
       }
 
@@ -180,7 +187,7 @@ export class OrdersService {
 
     return this.prisma.$transaction(async (tx) => {
       if (shouldRefundWallet) {
-        await this.walletService.refund(order.userId, order.total, tx);
+        await this.refundAmountPaid(order, tx);
       }
 
       await this.promotionsService.releaseRedemption(tx, order.id);
@@ -221,7 +228,7 @@ export class OrdersService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      await this.walletService.refund(order.userId, order.total, tx);
+      await this.refundAmountPaid(order, tx);
       await this.promotionsService.releaseRedemption(tx, order.id);
 
       await Promise.all(
@@ -253,6 +260,19 @@ export class OrdersService {
   }
 
   private readonly idempotencyStore = new Map<string, Order>();
+
+  private async refundAmountPaid(
+    order: Order,
+    transaction: Prisma.TransactionClient,
+  ): Promise<void> {
+    const paid = refundAmount(order.total);
+
+    if (paid === 0) {
+      return;
+    }
+
+    await this.walletService.refund(order.userId, paid, transaction);
+  }
 
   private isRefundableStatus(status: OrderStatus): boolean {
     return REFUNDABLE_STATUSES.includes(status);

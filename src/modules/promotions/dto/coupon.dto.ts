@@ -123,6 +123,12 @@ export class CouponPreviewResponseDto {
   @ApiProperty({ enum: PromotionDiscountType, example: PromotionDiscountType.PERCENT })
   discountType: PromotionDiscountType;
 
+  @ApiProperty({
+    example: 10,
+    description: 'Promotion rule captured with this quote, such as 10 for 10 percent',
+  })
+  discountValue: number;
+
   @ApiProperty({ example: 199.99 })
   subtotal: number;
 

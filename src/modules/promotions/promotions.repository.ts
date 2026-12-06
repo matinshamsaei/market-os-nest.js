@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import { Prisma, PromotionStatus } from '@prisma/client';
+import { Prisma, PromotionDiscountType, PromotionStatus } from '@prisma/client';
 
 import type { Coupon, Promotion } from '@prisma/client';
 
@@ -113,7 +113,17 @@ export class PromotionsRepository {
 
   createRedemption(
     db: Prisma.TransactionClient,
-    data: { couponCode: string; userId: string; orderId: string },
+    data: {
+      couponCode: string;
+      userId: string;
+      orderId: string;
+      promotionId: string;
+      promotionNameSnapshot: string;
+      discountType: PromotionDiscountType;
+      discountValue: number;
+      discountAmount: number;
+      chargedAmount: number;
+    },
   ) {
     return db.couponRedemption.create({ data });
   }

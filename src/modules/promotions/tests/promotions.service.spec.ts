@@ -214,6 +214,7 @@ describe('PromotionsService', () => {
       promotionId: promotion.id,
       promotionName: promotion.name,
       discountType: PromotionDiscountType.PERCENT,
+      discountValue: 10,
       subtotal: 199.99,
       discount: 20,
       total: 179.99,
@@ -233,24 +234,65 @@ describe('PromotionsService', () => {
 
   it('does not record a redemption when the usage reservation loses', async () => {
     const db = {} as Prisma.TransactionClient;
-    repository.findCouponByCode.mockResolvedValue({
-      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
-      usageLimit: 1,
-      usageCount: 0,
-      promotion,
-    });
     repository.reserveUsage.mockResolvedValue(false);
 
     await expect(
       service.recordRedemption(db, {
-        code: 'spring10',
         userId: customer.userId,
         orderId: 'order-1',
-        subtotal: 50,
+        quote: {
+          code: 'spring10',
+          promotionId: promotion.id,
+          promotionName: promotion.name,
+          discountType: PromotionDiscountType.PERCENT,
+          discountValue: 10,
+          subtotal: 50,
+          discount: 5,
+          total: 45,
+        },
       }),
     ).rejects.toThrow('Coupon usage limit has been reached');
     expect(repository.lockCoupon).toHaveBeenCalledWith(db, 'SPRING10');
+    expect(repository.findCouponByCode).not.toHaveBeenCalled();
     expect(repository.createRedemption).not.toHaveBeenCalled();
+  });
+
+  it('stores the quoted discount and does not re-read the promotion', async () => {
+    const db = {} as Prisma.TransactionClient;
+    repository.reserveUsage.mockResolvedValue(true);
+    repository.createRedemption.mockResolvedValue({ id: 'redemption-1' });
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      promotion: { ...promotion, discount: new Prisma.Decimal(50) },
+    });
+
+    await service.recordRedemption(db, {
+      userId: customer.userId,
+      orderId: 'order-1',
+      quote: {
+        code: 'SPRING10',
+        promotionId: promotion.id,
+        promotionName: 'Spring Sale',
+        discountType: PromotionDiscountType.PERCENT,
+        discountValue: 10,
+        subtotal: 200,
+        discount: 20,
+        total: 180,
+      },
+    });
+
+    expect(repository.findCouponByCode).not.toHaveBeenCalled();
+    expect(repository.createRedemption).toHaveBeenCalledWith(db, {
+      couponCode: 'SPRING10',
+      userId: customer.userId,
+      orderId: 'order-1',
+      promotionId: promotion.id,
+      promotionNameSnapshot: 'Spring Sale',
+      discountType: PromotionDiscountType.PERCENT,
+      discountValue: 10,
+      discountAmount: 20,
+      chargedAmount: 180,
+    });
   });
 
   it('rejects a coupon the customer has already used up', async () => {

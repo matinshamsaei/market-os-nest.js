@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, PromotionDiscountType } from '@prisma/client';
 
 export class OrderItemResponseDto {
   @ApiProperty({ example: '550e8400-e29b-41d4-a716-446655440000' })
@@ -42,6 +42,22 @@ export class OrderResponseDto {
 
   @ApiPropertyOptional({ example: 'SPRING10', nullable: true })
   couponCode?: string | null;
+
+  @ApiPropertyOptional({ example: '550e8400-e29b-41d4-a716-446655440003', nullable: true })
+  promotionId?: string | null;
+
+  @ApiPropertyOptional({ example: 'Spring Sale', nullable: true })
+  promotionNameSnapshot?: string | null;
+
+  @ApiPropertyOptional({ enum: PromotionDiscountType, nullable: true })
+  discountType?: PromotionDiscountType | null;
+
+  @ApiPropertyOptional({
+    example: 10,
+    nullable: true,
+    description: 'Discount rule captured at purchase. Editing the promotion does not change this.',
+  })
+  discountValue?: number | null;
 
   @ApiProperty({ example: '2026-01-01T00:00:00.000Z' })
   createdAt: Date;
