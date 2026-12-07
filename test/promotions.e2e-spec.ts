@@ -59,6 +59,7 @@ describe('Promotions and coupons (e2e)', () => {
     usageLimit?: number;
     perUserUsageLimit?: number;
     scope?: 'GLOBAL' | 'USER_SPECIFIC';
+    status?: 'ACTIVE' | 'INACTIVE';
   }) {
     const admin = await registerUser(
       app,
@@ -85,7 +86,7 @@ describe('Promotions and coupons (e2e)', () => {
       .send({
         code: input.code,
         scope: input.scope ?? 'GLOBAL',
-        status: CouponStatus.ACTIVE,
+        status: input.status ?? CouponStatus.ACTIVE,
         usageLimit: input.usageLimit,
         perUserUsageLimit: input.perUserUsageLimit,
       })
@@ -240,5 +241,184 @@ describe('Promotions and coupons (e2e)', () => {
 
     const redemption = await prisma.couponRedemption.findUnique({ where: { orderId: order.id } });
     expect(redemption).toBeNull();
+  });
+
+  it('charges a fixed discount and caps a discount that exceeds the subtotal', async () => {
+    const customer = await registerCustomer();
+    const fixedProduct = await seedProduct(100);
+    await createActiveCoupon({ code: 'FIFTEEN', discount: 15, discountType: 'FIXED' });
+    await depositToWallet(app, customer.token, 100);
+    await addToCart(app, customer.token, { productId: fixedProduct.id, quantity: 1 });
+
+    const fixed = await checkout(app, customer.token, undefined, 'FIFTEEN');
+    expect(fixed).toMatchObject({ subTotal: 100, discountAmount: 15, total: 85 });
+
+    const coveredProduct = await seedProduct(40);
+    await createActiveCoupon({ code: 'TOOBIG', discount: 50, discountType: 'FIXED' });
+    await addToCart(app, customer.token, { productId: coveredProduct.id, quantity: 1 });
+
+    const covered = await checkout(app, customer.token, undefined, 'TOOBIG');
+    const wallet = await getWallet(app, customer.token);
+
+    expect(covered).toMatchObject({ subTotal: 40, discountAmount: 40, total: 0 });
+    expect(wallet.balance).toBe(15);
+  });
+
+  it('rejects an unknown, inactive, or expired coupon without consuming usage', async () => {
+    const customer = await registerCustomer();
+    const product = await seedProduct(100);
+    await depositToWallet(app, customer.token, 200);
+    await addToCart(app, customer.token, { productId: product.id, quantity: 1 });
+
+    const missing = await httpRequest(app)
+      .post('/orders/checkout')
+      .set(authHeader(customer.token))
+      .send({ couponCode: 'MISSING' })
+      .expect(404);
+    expect(missing.body.message).toBe('Coupon not found');
+
+    await createActiveCoupon({
+      code: 'PAUSED',
+      discount: 10,
+      discountType: 'FIXED',
+      status: 'INACTIVE',
+    });
+    const inactive = await httpRequest(app)
+      .post('/orders/checkout')
+      .set(authHeader(customer.token))
+      .send({ couponCode: 'PAUSED' })
+      .expect(400);
+    expect(inactive.body.message).toBe('Coupon is not active');
+
+    const { admin, promotionId } = await createActiveCoupon({
+      code: 'ENDED',
+      discount: 10,
+      discountType: 'FIXED',
+    });
+    await httpRequest(app)
+      .patch(`/promotions/${promotionId}`)
+      .set(authHeader(admin.token))
+      .send({ status: PromotionStatus.INACTIVE })
+      .expect(200);
+
+    const inactivePromotion = await httpRequest(app)
+      .post('/orders/checkout')
+      .set(authHeader(customer.token))
+      .send({ couponCode: 'ENDED' })
+      .expect(400);
+    expect(inactivePromotion.body.message).toBe('Promotion is not active');
+
+    const expired = await createActiveCoupon({
+      code: 'OLD',
+      discount: 10,
+      discountType: 'FIXED',
+    });
+    await httpRequest(app)
+      .patch(`/promotions/${expired.promotionId}`)
+      .set(authHeader(expired.admin.token))
+      .send({ expiresAt: new Date(Date.now() - 1000).toISOString() })
+      .expect(200);
+
+    const expiredCheckout = await httpRequest(app)
+      .post('/orders/checkout')
+      .set(authHeader(customer.token))
+      .send({ couponCode: 'OLD' })
+      .expect(400);
+    expect(expiredCheckout.body.message).toBe('Promotion is not active');
+
+    const wallet = await getWallet(app, customer.token);
+    const redemptions = await prisma.couponRedemption.count();
+    expect(wallet.balance).toBe(200);
+    expect(redemptions).toBe(0);
+  });
+
+  it('stops a customer from redeeming a coupon more than their personal limit', async () => {
+    const customer = await registerCustomer();
+    const product = await seedProduct(100);
+    await createActiveCoupon({
+      code: 'MINE',
+      discount: 10,
+      discountType: 'FIXED',
+      usageLimit: 5,
+      perUserUsageLimit: 1,
+    });
+    await depositToWallet(app, customer.token, 500);
+    await addToCart(app, customer.token, { productId: product.id, quantity: 1 });
+
+    const [first, second] = await Promise.all([
+      httpRequest(app)
+        .post('/orders/checkout')
+        .set(authHeader(customer.token))
+        .send({ couponCode: 'MINE' }),
+      httpRequest(app)
+        .post('/orders/checkout')
+        .set(authHeader(customer.token))
+        .send({ couponCode: 'MINE' }),
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([201, 400]);
+    const rejected = [first, second].find((response) => response.status === 400);
+    expect(rejected?.body.message).toBe(
+      'You have already used this coupon the maximum number of times',
+    );
+
+    const coupon = await prisma.coupon.findUnique({ where: { code: 'MINE' } });
+    const redemptions = await prisma.couponRedemption.count({ where: { couponCode: 'MINE' } });
+    const wallet = await getWallet(app, customer.token);
+
+    expect(coupon?.usageCount).toBe(1);
+    expect(redemptions).toBe(1);
+    expect(wallet.balance).toBe(410);
+  });
+
+  it('does not consume a coupon when checkout rolls back', async () => {
+    const customer = await registerCustomer();
+    const product = await seedProduct(100);
+    await createActiveCoupon({ code: 'KEEP', discount: 10, discountType: 'FIXED' });
+    await depositToWallet(app, customer.token, 20);
+    await addToCart(app, customer.token, { productId: product.id, quantity: 1 });
+
+    const failed = await httpRequest(app)
+      .post('/orders/checkout')
+      .set(authHeader(customer.token))
+      .send({ couponCode: 'KEEP' })
+      .expect(400);
+    expect(failed.body.message).toBe('Insufficient wallet balance');
+
+    const coupon = await prisma.coupon.findUnique({ where: { code: 'KEEP' } });
+    const redemptions = await prisma.couponRedemption.count({ where: { couponCode: 'KEEP' } });
+    const wallet = await getWallet(app, customer.token);
+
+    expect(coupon?.usageCount).toBe(0);
+    expect(redemptions).toBe(0);
+    expect(wallet.balance).toBe(20);
+  });
+
+  it('redeems a coupon once when the same checkout key is sent twice', async () => {
+    const customer = await registerCustomer();
+    const product = await seedProduct(100);
+    await createActiveCoupon({ code: 'ONCEKEY', discount: 10, discountType: 'FIXED' });
+    await depositToWallet(app, customer.token, 200);
+    await addToCart(app, customer.token, { productId: product.id, quantity: 1 });
+
+    const [first, second] = await Promise.all([
+      checkout(app, customer.token, 'same-checkout', 'ONCEKEY'),
+      checkout(app, customer.token, 'same-checkout', 'ONCEKEY'),
+    ]);
+
+    expect(first.id).toBe(second.id);
+    expect(first.total).toBe(90);
+
+    const coupon = await prisma.coupon.findUnique({ where: { code: 'ONCEKEY' } });
+    const redemptions = await prisma.couponRedemption.count({ where: { couponCode: 'ONCEKEY' } });
+    const wallet = await getWallet(app, customer.token);
+
+    expect(coupon?.usageCount).toBe(1);
+    expect(redemptions).toBe(1);
+    expect(wallet.balance).toBe(110);
+
+    const retried = await checkout(app, customer.token, 'same-checkout', 'ONCEKEY');
+    expect(retried.id).toBe(first.id);
+    expect((await getWallet(app, customer.token)).balance).toBe(110);
   });
 });

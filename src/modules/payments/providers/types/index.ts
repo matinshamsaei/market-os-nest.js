@@ -32,12 +32,7 @@ export interface RefundPaymentResult {
 }
 
 export type ProviderPaymentStatus =
-  | 'PENDING'
-  | 'PROCESSING'
-  | 'SUCCEEDED'
-  | 'FAILED'
-  | 'CANCELLED'
-  | 'REFUNDED';
+  'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'REFUNDED';
 
 export interface GetPaymentStatusInput {
   providerPaymentId: string;
@@ -49,10 +44,7 @@ export interface GetPaymentStatusResult {
 }
 
 export type PaymentWebhookEventType =
-  | 'payment.succeeded'
-  | 'payment.failed'
-  | 'payment.cancelled'
-  | 'payment.refunded';
+  'payment.succeeded' | 'payment.failed' | 'payment.cancelled' | 'payment.refunded';
 
 export interface PaymentWebhookEvent {
   eventId: string;
