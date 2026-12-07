@@ -35,11 +35,10 @@ export class OrdersService {
   ) {}
 
   async checkout(user: TokenPayload, idempotencyKey?: string, couponCode?: string): Promise<Order> {
-    if (idempotencyKey) {
-      const cached = this.idempotencyStore.get(idempotencyKey);
-      if (cached) {
-        return cached;
-      }
+    const existing = await this.readIdempotentCheckout(user.userId, idempotencyKey);
+
+    if (existing) {
+      return existing;
     }
 
     const cart = await this.cartService.getCart(user);
@@ -48,72 +47,92 @@ export class OrdersService {
       throw new BadRequestException('Cart is empty');
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      await this.decrementProductStock(tx, cart.items);
+    try {
+      const order = await this.prisma.$transaction(async (tx) => {
+        await this.decrementProductStock(tx, cart.items);
 
-      const subtotal = cart.items.reduce((acc, item) => acc + item.price * item.quantity, 0);
-      const quote = couponCode
-        ? await this.promotionsService.quoteCoupon(user.userId, couponCode, subtotal, tx)
-        : null;
-      const total = quote?.total ?? subtotal;
+        const subtotal = cart.items.reduce((acc, item) => acc + item.price * item.quantity, 0);
+        const quote = couponCode
+          ? await this.promotionsService.quoteCoupon(user.userId, couponCode, subtotal, tx)
+          : null;
+        const total = quote?.total ?? subtotal;
 
-      await this.walletService.pay(user.userId, total, tx);
+        if (total > 0) {
+          await this.walletService.pay(user.userId, total, tx);
+        }
 
-      const order = await this.ordersRepository.createOrder(tx, {
-        user: { connect: { id: user.userId } },
-        subTotal: subtotal,
-        total,
-        discountAmount: quote?.discount ?? 0,
-        ...(quote
-          ? {
-              couponCode: quote.code,
-              promotionId: quote.promotionId,
-              promotionNameSnapshot: quote.promotionName,
-              discountType: quote.discountType,
-              discountValue: quote.discountValue,
-            }
-          : {}),
-        status: OrderStatus.PAID,
-        orderItems: {
-          create: cart.items.map((item) => {
-            return {
-              product: { connect: { id: item.productId } },
-              productTitleSnapshot: item.title,
-              productPriceSnapshot: item.price,
-              quantity: item.quantity,
-            };
-          }),
-        },
-      });
-
-      if (quote) {
-        await this.promotionsService.recordRedemption(tx, {
-          userId: user.userId,
-          orderId: order.id,
-          quote,
+        const created = await this.ordersRepository.createOrder(tx, {
+          user: { connect: { id: user.userId } },
+          subTotal: subtotal,
+          total,
+          discountAmount: quote?.discount ?? 0,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(quote
+            ? {
+                couponCode: quote.code,
+                promotionId: quote.promotionId,
+                promotionNameSnapshot: quote.promotionName,
+                discountType: quote.discountType,
+                discountValue: quote.discountValue,
+              }
+            : {}),
+          status: OrderStatus.PAID,
+          orderItems: {
+            create: cart.items.map((item) => {
+              return {
+                product: { connect: { id: item.productId } },
+                productTitleSnapshot: item.title,
+                productPriceSnapshot: item.price,
+                quantity: item.quantity,
+              };
+            }),
+          },
         });
-      }
 
-      await this.outboxService.enqueue(tx, {
-        id: `order-paid-${order.id}`,
-        eventType: EventTypes.ORDER_PAID,
-        aggregateType: 'order',
-        aggregateId: order.id,
-        payload: {
-          orderId: order.id,
-          userId: user.userId,
-          amount: order.total,
-        },
+        if (quote) {
+          await this.promotionsService.recordRedemption(tx, {
+            userId: user.userId,
+            orderId: created.id,
+            quote,
+          });
+        }
+
+        await this.outboxService.enqueue(tx, {
+          id: `order-paid-${created.id}`,
+          eventType: EventTypes.ORDER_PAID,
+          aggregateType: 'order',
+          aggregateId: created.id,
+          payload: {
+            orderId: created.id,
+            userId: user.userId,
+            amount: created.total,
+          },
+        });
+
+        await this.cartService.clearCart(user, tx);
+
+        return created;
       });
 
-      await this.cartService.clearCart(user, tx);
-
-      if (idempotencyKey) {
-        this.idempotencyStore.set(idempotencyKey, order);
+      this.rememberIdempotentCheckout(user.userId, idempotencyKey, order);
+      return order;
+    } catch (error) {
+      if (!idempotencyKey || !this.isUniqueViolation(error)) {
+        throw error;
       }
 
-      return order;
-    });
+      const duplicate = await this.ordersRepository.findByIdempotencyKey(
+        user.userId,
+        idempotencyKey,
+      );
+
+      if (!duplicate) {
+        throw error;
+      }
+
+      this.rememberIdempotentCheckout(user.userId, idempotencyKey, duplicate);
+      return duplicate;
+    }
   }
 
   async getOrders(user: TokenPayload): Promise<Order[]> {
@@ -260,6 +279,50 @@ export class OrdersService {
   }
 
   private readonly idempotencyStore = new Map<string, Order>();
+
+  private async readIdempotentCheckout(
+    userId: string,
+    idempotencyKey: string | undefined,
+  ): Promise<Order | null> {
+    if (!idempotencyKey) {
+      return null;
+    }
+
+    const cacheKey = this.idempotencyCacheKey(userId, idempotencyKey);
+    const cached = this.idempotencyStore.get(cacheKey);
+
+    if (cached) {
+      return cached;
+    }
+
+    const existing = await this.ordersRepository.findByIdempotencyKey(userId, idempotencyKey);
+
+    if (existing) {
+      this.idempotencyStore.set(cacheKey, existing);
+    }
+
+    return existing;
+  }
+
+  private rememberIdempotentCheckout(
+    userId: string,
+    idempotencyKey: string | undefined,
+    order: Order,
+  ): void {
+    if (!idempotencyKey) {
+      return;
+    }
+
+    this.idempotencyStore.set(this.idempotencyCacheKey(userId, idempotencyKey), order);
+  }
+
+  private idempotencyCacheKey(userId: string, idempotencyKey: string): string {
+    return `${userId}:${idempotencyKey}`;
+  }
+
+  private isUniqueViolation(error: unknown): boolean {
+    return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+  }
 
   private async refundAmountPaid(
     order: Order,

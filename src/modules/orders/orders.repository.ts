@@ -18,6 +18,12 @@ export class OrdersRepository {
     return this.prisma.order.findUnique({ where: { id } });
   }
 
+  findByIdempotencyKey(userId: string, idempotencyKey: string): Promise<Order | null> {
+    return this.prisma.order.findUnique({
+      where: { userId_idempotencyKey: { userId, idempotencyKey } },
+    });
+  }
+
   findByIdWithItems(id: string): Promise<(Order & { orderItems: OrderItem[] }) | null> {
     return this.prisma.order.findUnique({
       where: { id },

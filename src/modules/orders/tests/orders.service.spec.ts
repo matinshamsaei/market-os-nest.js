@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { OrderStatus, PromotionDiscountType, UserRole } from '@prisma/client';
+import { OrderStatus, Prisma, PromotionDiscountType, UserRole } from '@prisma/client';
 
 import { PrismaService } from '@/database/prisma/prisma.service';
 import type { TokenPayload } from '@/shared/types';
@@ -35,6 +35,7 @@ describe('OrdersService', () => {
   const mockOrdersRepository = {
     createOrder: jest.fn(),
     findById: jest.fn(),
+    findByIdempotencyKey: jest.fn(),
     findByIdWithItems: jest.fn(),
     findMany: jest.fn(),
     findManyForVendor: jest.fn(),
@@ -215,6 +216,69 @@ describe('OrdersService', () => {
       });
     });
 
+    it('creates a paid order without charging the wallet when the coupon covers the total', async () => {
+      mockCartService.getCart.mockResolvedValue(cart);
+      mockInventoryService.decrementProductStock.mockResolvedValue(undefined);
+      mockPromotionsService.quoteCoupon.mockResolvedValue({
+        code: 'FREEBIE',
+        promotionId: 'promo-1',
+        promotionName: 'Free',
+        discountType: PromotionDiscountType.FIXED,
+        discountValue: 250,
+        subtotal: 200,
+        discount: 200,
+        total: 0,
+      });
+      mockOrdersRepository.createOrder.mockResolvedValue({ ...paidOrder, total: 0 });
+      mockPromotionsService.recordRedemption.mockResolvedValue(undefined);
+      mockCartService.clearCart.mockResolvedValue({ items: [], subtotal: 0, totalItems: 0 });
+
+      await service.checkout(customer, undefined, 'FREEBIE');
+
+      expect(mockWalletService.pay).not.toHaveBeenCalled();
+      expect(mockOrdersRepository.createOrder).toHaveBeenCalledWith(
+        mockTransaction,
+        expect.objectContaining({ subTotal: 200, total: 0, discountAmount: 200 }),
+      );
+      expect(mockPromotionsService.recordRedemption).toHaveBeenCalled();
+    });
+
+    it('returns the original order when the same checkout key is repeated', async () => {
+      mockCartService.getCart.mockResolvedValue(cart);
+      mockInventoryService.decrementProductStock.mockResolvedValue(undefined);
+      mockWalletService.pay.mockResolvedValue({ id: 'payment-1' });
+      mockOrdersRepository.findByIdempotencyKey.mockResolvedValue(null);
+      mockOrdersRepository.createOrder.mockResolvedValue(paidOrder);
+      mockCartService.clearCart.mockResolvedValue({ items: [], subtotal: 0, totalItems: 0 });
+
+      const first = await service.checkout(customer, 'key-1');
+      mockCartService.getCart.mockResolvedValue({ items: [], subtotal: 0, totalItems: 0 });
+      const second = await service.checkout(customer, 'key-1');
+
+      expect(second).toEqual(first);
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockOrdersRepository.createOrder).toHaveBeenCalledWith(
+        mockTransaction,
+        expect.objectContaining({ idempotencyKey: 'key-1' }),
+      );
+    });
+
+    it('returns the stored order when a concurrent checkout hits the same key', async () => {
+      mockCartService.getCart.mockResolvedValue(cart);
+      mockOrdersRepository.findByIdempotencyKey
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(paidOrder);
+      mockPrismaService.$transaction.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+          code: 'P2002',
+          clientVersion: '7.10.1',
+        }),
+      );
+
+      await expect(service.checkout(customer, 'key-1')).resolves.toEqual(paidOrder);
+      expect(mockPromotionsService.recordRedemption).not.toHaveBeenCalled();
+    });
+
     it('throws when the cart is empty', async () => {
       mockCartService.getCart.mockResolvedValue({ items: [], subtotal: 0, totalItems: 0 });
 
@@ -231,6 +295,28 @@ describe('OrdersService', () => {
 
       await expect(service.checkout(customer)).rejects.toThrow(BadRequestException);
       expect(mockOrdersRepository.createOrder).not.toHaveBeenCalled();
+    });
+
+    it('does not record a coupon redemption when payment fails', async () => {
+      mockCartService.getCart.mockResolvedValue(cart);
+      mockPromotionsService.quoteCoupon.mockResolvedValue({
+        code: 'SPRING10',
+        promotionId: 'promo-1',
+        promotionName: 'Spring Sale',
+        discountType: PromotionDiscountType.PERCENT,
+        discountValue: 10,
+        subtotal: 200,
+        discount: 20,
+        total: 180,
+      });
+      mockWalletService.pay.mockRejectedValue(
+        new BadRequestException('Insufficient wallet balance'),
+      );
+
+      await expect(service.checkout(customer, undefined, 'SPRING10')).rejects.toThrow(
+        'Insufficient wallet balance',
+      );
+      expect(mockPromotionsService.recordRedemption).not.toHaveBeenCalled();
     });
   });
 

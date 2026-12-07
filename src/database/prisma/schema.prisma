@@ -117,12 +117,14 @@ model Order {
   promotionNameSnapshot String?
   discountType          PromotionDiscountType?
   discountValue         Float?
+  idempotencyKey        String?
   createdAt             DateTime               @default(now())
   updatedAt             DateTime               @updatedAt
   orderItems            OrderItem[]
   payments              Payment[]
   couponRedemption      CouponRedemption?
 
+  @@unique([userId, idempotencyKey])
   @@map("orders")
 }
 
