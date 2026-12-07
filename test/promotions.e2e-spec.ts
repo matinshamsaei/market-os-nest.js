@@ -116,6 +116,8 @@ describe('Promotions and coupons (e2e)', () => {
       status: OrderStatus.PAID,
       subTotal: 200,
       discountAmount: 20,
+      discountType: 'PERCENT',
+      discountValue: 10,
       total: 180,
       couponCode: 'TENOFF',
     });
@@ -193,5 +195,50 @@ describe('Promotions and coupons (e2e)', () => {
 
     expect(reused.total).toBe(75);
     expect(coupon?.usageCount).toBe(1);
+  });
+
+  it('keeps the purchase discount after the promotion changes and refunds the amount paid', async () => {
+    const customer = await registerCustomer();
+    const product = await seedProduct(200);
+    const { admin, promotionId } = await createActiveCoupon({
+      code: 'EDITME',
+      discount: 10,
+      discountType: 'PERCENT',
+    });
+
+    await depositToWallet(app, customer.token, 500);
+    await addToCart(app, customer.token, { productId: product.id, quantity: 1 });
+
+    const order = await checkout(app, customer.token, undefined, 'EDITME');
+
+    await httpRequest(app)
+      .patch(`/promotions/${promotionId}`)
+      .set(authHeader(admin.token))
+      .send({ discount: 50 })
+      .expect(200);
+
+    const history = await httpRequest(app)
+      .get(`/orders/${order.id}`)
+      .set(authHeader(customer.token))
+      .expect(200);
+
+    expect(history.body).toMatchObject({
+      subTotal: 200,
+      discountAmount: 20,
+      discountType: 'PERCENT',
+      discountValue: 10,
+      total: 180,
+    });
+
+    await httpRequest(app)
+      .post(`/orders/${order.id}/refund`)
+      .set(authHeader(admin.token))
+      .expect(201);
+
+    const wallet = await getWallet(app, customer.token);
+    expect(wallet.balance).toBe(500);
+
+    const redemption = await prisma.couponRedemption.findUnique({ where: { orderId: order.id } });
+    expect(redemption).toBeNull();
   });
 });
