@@ -234,6 +234,11 @@ describe('PromotionsService', () => {
 
   it('does not record a redemption when the usage reservation loses', async () => {
     const db = {} as Prisma.TransactionClient;
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      perUserUsageLimit: null,
+      promotion,
+    });
     repository.reserveUsage.mockResolvedValue(false);
 
     await expect(
@@ -253,7 +258,35 @@ describe('PromotionsService', () => {
       }),
     ).rejects.toThrow('Coupon usage limit has been reached');
     expect(repository.lockCoupon).toHaveBeenCalledWith(db, 'SPRING10');
-    expect(repository.findCouponByCode).not.toHaveBeenCalled();
+    expect(repository.createRedemption).not.toHaveBeenCalled();
+  });
+
+  it('does not reserve usage when the customer is already at the per-user limit', async () => {
+    const db = {} as Prisma.TransactionClient;
+    repository.findCouponByCode.mockResolvedValue({
+      ...coupon('SPRING10', CouponScope.GLOBAL, CouponStatus.ACTIVE),
+      promotion,
+    });
+    repository.countUserRedemptions.mockResolvedValue(1);
+
+    await expect(
+      service.recordRedemption(db, {
+        userId: customer.userId,
+        orderId: 'order-1',
+        quote: {
+          code: 'SPRING10',
+          promotionId: promotion.id,
+          promotionName: promotion.name,
+          discountType: PromotionDiscountType.PERCENT,
+          discountValue: 10,
+          subtotal: 50,
+          discount: 5,
+          total: 45,
+        },
+      }),
+    ).rejects.toThrow('You have already used this coupon the maximum number of times');
+    expect(repository.lockCoupon).toHaveBeenCalledWith(db, 'SPRING10');
+    expect(repository.reserveUsage).not.toHaveBeenCalled();
     expect(repository.createRedemption).not.toHaveBeenCalled();
   });
 
@@ -281,7 +314,6 @@ describe('PromotionsService', () => {
       },
     });
 
-    expect(repository.findCouponByCode).not.toHaveBeenCalled();
     expect(repository.createRedemption).toHaveBeenCalledWith(db, {
       couponCode: 'SPRING10',
       userId: customer.userId,

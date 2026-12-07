@@ -243,6 +243,7 @@ export class PromotionsService {
   ): Promise<void> {
     const code = input.quote.code.trim().toUpperCase();
     await this.promotionsRepository.lockCoupon(db, code);
+    await this.assertPerUserLimitAvailable(db, code, input.userId);
     const reserved = await this.promotionsRepository.reserveUsage(db, code);
 
     if (!reserved) {
@@ -328,6 +329,36 @@ export class PromotionsService {
     }
 
     return coupon;
+  }
+
+  private async assertPerUserLimitAvailable(
+    db: Prisma.TransactionClient,
+    couponCode: string,
+    userId: string,
+  ): Promise<void> {
+    const coupon = await this.promotionsRepository.findCouponByCode(couponCode, db);
+
+    if (!coupon) {
+      throw new NotFoundException('Coupon not found');
+    }
+
+    const perUserUsageLimit = this.readLimit(coupon.perUserUsageLimit);
+
+    if (perUserUsageLimit === null) {
+      return;
+    }
+
+    const redeemedByUser = await this.promotionsRepository.countUserRedemptions(
+      couponCode,
+      userId,
+      db,
+    );
+
+    if (redeemedByUser >= perUserUsageLimit) {
+      throw new BadRequestException(
+        'You have already used this coupon the maximum number of times',
+      );
+    }
   }
 
   private assertCouponCanBeApplied(
