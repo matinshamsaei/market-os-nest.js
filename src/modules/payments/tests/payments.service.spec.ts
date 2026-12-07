@@ -424,6 +424,30 @@ describe('PaymentsService', () => {
       expect(mockWalletService.refund).toHaveBeenCalledWith('customer-1', 200, expect.anything());
     });
 
+    it('refunds the captured payment amount after a discount, not the order subtotal', async () => {
+      mockProvider.verifyWebhook.mockResolvedValue({
+        eventId: 'evt_discount_refund',
+        type: 'payment.refunded',
+        providerPaymentId: 'fake_provider_1',
+        amount: 200,
+      });
+      mockPaymentsRepository.findByProviderPaymentIdForUpdate.mockResolvedValue({
+        ...processingPayment,
+        amount: 180,
+        status: PaymentStatus.SUCCEEDED,
+        order: { ...pendingOrder, status: OrderStatus.PAID, subTotal: 200, total: 180 },
+      });
+      mockPaymentsRepository.update.mockResolvedValue({
+        ...processingPayment,
+        amount: 180,
+        status: PaymentStatus.REFUNDED,
+      });
+
+      await service.handleWebhook(rawBody, 'signature', 'FAKE');
+
+      expect(mockWalletService.refund).toHaveBeenCalledWith('customer-1', 180, expect.anything());
+    });
+
     it('rejects invalid provider hints', async () => {
       await expect(service.handleWebhook(rawBody, 'signature', 'UNKNOWN')).rejects.toThrow(
         UnauthorizedException,

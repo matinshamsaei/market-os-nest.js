@@ -22,7 +22,7 @@ import type { TokenPayload } from '@/shared/types';
 
 import { EventTypes } from '../events/event-types';
 import { OutboxService } from '../events/outbox.service';
-import { OrderStateMachine } from '../orders/helpers';
+import { OrderStateMachine, refundAmount } from '../orders/helpers';
 import { OrdersRepository } from '../orders/orders.repository';
 import { WalletService } from '../wallet/wallet.service';
 import { CreatePaymentDto, CreatePaymentResponseDto, WebhookResponseDto } from './dto';
@@ -339,7 +339,11 @@ export class PaymentsService {
     }
 
     if (nextStatus === PaymentStatus.REFUNDED) {
-      await this.walletService.refund(payment.order.userId, payment.amount, tx);
+      const paid = refundAmount(payment.amount);
+
+      if (paid > 0) {
+        await this.walletService.refund(payment.order.userId, paid, tx);
+      }
     }
 
     return updatedPayment;
